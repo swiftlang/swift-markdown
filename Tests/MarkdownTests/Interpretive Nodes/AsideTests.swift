@@ -249,6 +249,99 @@ class AsideTests: XCTestCase {
         }
     }
 
+    /// Aside content ranges stay accurate when cmark rewrites the tag text.
+    /// https://github.com/swiftlang/swift-markdown/issues/285
+    func testAsideTagWithTransformedTextHasAccurateSourceRanges() throws {
+        do {
+            // No transformation: the range already points at the content.
+            try assertAside(
+                source: "> Note: text after",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: .note,
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:19
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:19
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:19
+                      └─ Text @/path/to/some-file.md:1:9-/path/to/some-file.md:1:19 "text after"
+                """)
+        }
+
+        do {
+            // `--` becomes an en dash, one byte longer in UTF-8.
+            try assertAside(
+                source: "> Before -- after: text",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: try XCTUnwrap(.init(rawValue: "Before \u{2013} after")),
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:24
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:24
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:24
+                      └─ Text @/path/to/some-file.md:1:20-/path/to/some-file.md:1:24 "text"
+                """)
+        }
+
+        do {
+            // Straight quotes become curly quotes, two bytes longer each.
+            try assertAside(
+                source: "> \"Note\": text after",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: try XCTUnwrap(.init(rawValue: "\u{201C}Note\u{201D}")),
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:21
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:21
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:21
+                      └─ Text @/path/to/some-file.md:1:11-/path/to/some-file.md:1:21 "text after"
+                """)
+        }
+
+        do {
+            // `&amp;` becomes `&`, four bytes shorter.
+            try assertAside(
+                source: "> Note&amp;more: text after",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: try XCTUnwrap(.init(rawValue: "Note&more")),
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:28
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:28
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:28
+                      └─ Text @/path/to/some-file.md:1:18-/path/to/some-file.md:1:28 "text after"
+                """)
+        }
+    }
+
+    /// The range stays correct when the rewrite is in the content, or the
+    /// tag already uses the rewritten character.
+    func testAsideTagFallsBackWhenContentOrTagIsAlreadyTransformed() throws {
+        do {
+            // `--` in the content becomes an en dash; the tag is untouched,
+            // so the parsed tag length is already the source tag length.
+            try assertAside(
+                source: "> Note: a -- b",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: .note,
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:15
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:15
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:15
+                      └─ Text @/path/to/some-file.md:1:9-/path/to/some-file.md:1:15 "a \u{2013} b"
+                """)
+        }
+
+        do {
+            // A literal en dash in the tag is already 3 bytes in the source.
+            try assertAside(
+                source: "> A\u{2013}B: text",
+                conversionStrategy: .tagNotRequired,
+                expectedKind: try XCTUnwrap(.init(rawValue: "A\u{2013}B")),
+                expectedRootDump: """
+                Document @/path/to/some-file.md:1:1-/path/to/some-file.md:1:14
+                └─ BlockQuote @/path/to/some-file.md:1:1-/path/to/some-file.md:1:14
+                   └─ Paragraph @/path/to/some-file.md:1:3-/path/to/some-file.md:1:14
+                      └─ Text @/path/to/some-file.md:1:10-/path/to/some-file.md:1:14 "text"
+                """)
+        }
+    }
+
     func assertAside(source: String, conversionStrategy: Aside.TagRequirement, expectedKind: Aside.Kind, expectedRootDump: String, file: StaticString = #file, line: UInt = #line) throws {
         let fakeFileLocation = URL(fileURLWithPath: "/path/to/some-file.md")
         let document = Document(parsing: source, source: fakeFileLocation)
