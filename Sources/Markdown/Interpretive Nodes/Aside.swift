@@ -225,9 +225,27 @@ extension BlockQuote {
             return nil
         }
 
-        let shiftCount = kindTag.utf8.count + 1 + initialText.string[firstColonIndex...].dropFirst().prefix(while: {
+        let whitespaceCount = initialText.string[firstColonIndex...].dropFirst().prefix(while: {
             $0 == " " || $0 == "\t"
         }).count
+
+        // cmark rewrites the tag text (`--` to an en dash, `&amp;` to `&`),
+        // so the parsed tag's byte count can differ from the source tag's.
+        // Reverse those rewrites to recover the source length, and use it
+        // only when it accounts for the whole node's byte difference between
+        // source and parsed text; otherwise fall back to the parsed length.
+        let parsedTagLength = kindTag.utf8.count
+        let assumedSourceTagLength = kindTag.reduce(0) { $0 + $1.sourceByteCount }
+        let shiftCount: Int
+        if let originalRange = initialText.range,
+            originalRange.lowerBound.line == originalRange.upperBound.line,
+            assumedSourceTagLength - parsedTagLength
+                == (originalRange.upperBound.column - originalRange.lowerBound.column) - initialText.string.utf8.count {
+            shiftCount = assumedSourceTagLength + 1 + whitespaceCount
+        } else {
+            shiftCount = parsedTagLength + 1 + whitespaceCount
+        }
+
         let textRange: SourceRange? = initialText.range.map({ originalRange in
             var newStart = originalRange.lowerBound
             newStart.column = min(newStart.column + shiftCount, originalRange.upperBound.column)
@@ -247,5 +265,38 @@ extension BlockQuote {
         )
 
         return (String(kindTag), newBlockQuote)
+    }
+}
+
+extension Character {
+    /// The number of source bytes this parsed character most likely came from.
+    ///
+    /// Each case reverses one of cmark's rewrites to its most likely source
+    /// form; anything else keeps its own byte count.
+    fileprivate var sourceByteCount: Int {
+        switch self {
+        case "\u{2013}": // En dash, from `--`
+            return 2
+        case "\u{201C}", "\u{201D}": // Curly double quotes, from `"`
+            return 1
+        case "\u{2018}", "\u{2019}": // Curly single quotes, from `'`
+            return 1
+        case "&": // From `&amp;`
+            return 5
+        case "<": // From `&lt;`
+            return 4
+        case ">": // From `&gt;`
+            return 4
+        case "\"": // From `&quot;`
+            return 6
+        case "'": // From `&#39;`
+            return 5
+        default:
+            if isASCII && isPunctuation {
+                // Any other ASCII punctuation may have been a backslash escape.
+                return 2
+            }
+            return String(self).utf8.count
+        }
     }
 }
