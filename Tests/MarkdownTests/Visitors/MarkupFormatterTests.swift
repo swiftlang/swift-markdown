@@ -654,6 +654,37 @@ class MarkupFormatterSimpleRoundTripTests: XCTestCase {
         // According to cmark, ***...*** is always Emphasis(Strong(...)).
     }
 
+    func testRoundTripEscapedTextAndInlineCode() {
+        // https://github.com/apple/swift-markdown/issues/306
+        // Escaped text must format back to its escaped form so it
+        // re-parses to the same structure.
+        checkRoundTrip(for: ##"\# not a heading"##)
+        checkRoundTrip(for: ##"1\. not a list"##)
+        checkRoundTrip(for: ##"\- not a list"##)
+        checkRoundTrip(for: ##"\> not a quote"##)
+        checkRoundTrip(for: ##"\*not emphasis\*"##)
+        checkRoundTrip(for: ##"\[not a link](http://example.com)"##)
+
+        // Inline code containing a backtick needs a longer delimiter.
+        let codeSource = #"`` a`b ``"#
+        let codeDocument = Document(parsing: codeSource)
+        XCTAssertEqual("``a`b``", codeDocument.format())
+        XCTAssertTrue(codeDocument.hasSameStructure(as: Document(parsing: codeDocument.format())))
+
+        // Text that needs no escaping is printed unchanged.
+        checkRoundTrip(for: "a * b")
+        checkRoundTrip(for: "foo_bar")
+        checkRoundTrip(for: ##"C:\\path"##)
+        checkRoundTrip(for: ##"[a\]b](http://example.com)"##)
+
+        // Code starting or ending with a backtick is padded with spaces.
+        checkRoundTrip(for: Document(Paragraph(InlineCode("`a"))))
+        XCTAssertEqual("`` `a ``", Document(Paragraph(InlineCode("`a"))).format())
+        checkRoundTrip(for: Document(Paragraph(InlineCode("``"))))
+        checkRoundTrip(for: Document(Paragraph(Text("~~not strike~~"))))
+        checkRoundTrip(for: Document(Paragraph(Text("<https://example.com>"))))
+    }
+
     func testRoundTripBlockQuote() {
         let source = """
             > A

@@ -649,6 +649,104 @@ public struct MarkupFormatter: MarkupWalker {
         state = previousState
     }
 
+    /// Escape a `Text` element's string so the formatted output parses back to plain text.
+    ///
+    /// Backslash escapes in the source are dropped by the parser, so characters
+    /// that are significant in Markdown must be escaped here, or formatting
+    /// would silently change the document's structure.
+    func escapedText(_ text: Text) -> String {
+        let string = text.string
+        let characters = Array(string)
+        // A `]` would close an enclosing link, image, or inline attributes.
+        let insideLinkLike = text.firstAncestor(where: { $0 is Link || $0 is Image || $0 is InlineAttributes }) != nil
+        var escaped = ""
+        escaped.reserveCapacity(string.count)
+        for (index, character) in characters.enumerated() {
+            let previous = index > 0 ? characters[index - 1] : nil
+            let next = index + 1 < characters.count ? characters[index + 1] : nil
+            // A neighbor outside this node can't pair with a delimiter here,
+            // so treat the edges as whitespace.
+            let previousIsWhitespace = previous?.isWhitespace ?? true
+            let nextIsWhitespace = next?.isWhitespace ?? true
+            switch character {
+            case "\\", "`":
+                escaped += "\\\(character)"
+            case "*":
+                // A `*` flanked by whitespace on both sides can't delimit emphasis.
+                escaped += (previousIsWhitespace && nextIsWhitespace) ? String(character) : "\\*"
+            case "_":
+                // An intra-word `_` can't delimit emphasis either.
+                let intraWord = (previous?.isLetter ?? false || previous?.isNumber ?? false)
+                    && (next?.isLetter ?? false || next?.isNumber ?? false)
+                escaped += (previousIsWhitespace && nextIsWhitespace) || intraWord ? String(character) : "\\_"
+            case "[":
+                escaped += "\\["
+            case "]":
+                escaped += insideLinkLike ? "\\]" : "]"
+            case "#", ">":
+                // At the start of a line these would start a heading or block quote.
+                escaped += index == 0 ? "\\\(character)" : String(character)
+            case "-", "+":
+                // At the start of a line these would start a list or thematic break.
+                let startsListOrBreak = nextIsWhitespace || next == nil || (character == "-" && next == "-")
+                escaped += index == 0 && startsListOrBreak ? "\\\(character)" : String(character)
+            case ".", ")":
+                // A leading `1.` or `1)` would start an ordered list.
+                let startsOrderedList = index > 0 && characters[..<index].allSatisfy(\.isNumber)
+                    && (nextIsWhitespace || next == nil)
+                escaped += startsOrderedList ? "\\\(character)" : String(character)
+            case "~":
+                escaped += previous == "~" || next == "~" ? "\\~" : "~"
+            case "<":
+                escaped += looksLikeAutolink(characters, startingAt: index) ? "\\<" : "<"
+            default:
+                escaped.append(character)
+            }
+        }
+        return escaped
+    }
+
+    /// Whether the characters starting at `index` look like an autolink, e.g. `<https://example.com>`.
+    func looksLikeAutolink(_ characters: [Character], startingAt index: Int) -> Bool {
+        var sawSchemeOrEmailMarker = false
+        var position = index + 1
+        while position < characters.count, characters[position] != ">" {
+            let character = characters[position]
+            if character.isWhitespace {
+                return false
+            }
+            if character == ":" || character == "@" {
+                sawSchemeOrEmailMarker = true
+            }
+            position += 1
+        }
+        return position < characters.count && sawSchemeOrEmailMarker
+    }
+
+    /// Format an inline code span, using a delimiter long enough to contain any backticks in the code.
+    func formattedInlineCode(_ code: String) -> String {
+        var longestBacktickRun = 0
+        var currentRun = 0
+        for character in code {
+            if character == "`" {
+                currentRun += 1
+                longestBacktickRun = max(longestBacktickRun, currentRun)
+            } else {
+                currentRun = 0
+            }
+        }
+        let delimiter = String(repeating: "`", count: longestBacktickRun + 1)
+        var content = code
+        // Pad with spaces when the code starts or ends with a backtick, or
+        // starts and ends with a space, so parsing doesn't strip or merge them.
+        if code.first == "`" || code.last == "`"
+            || ((code.first?.isWhitespace == true && code.last?.isWhitespace == true)
+                && code.contains(where: { !$0.isWhitespace })) {
+            content = " \(code) "
+        }
+        return delimiter + content + delimiter
+    }
+
     // MARK: Formatter Walker Methods
 
     public func defaultVisit(_ markup: Markup) {
@@ -804,7 +902,8 @@ public struct MarkupFormatter: MarkupWalker {
 
     public mutating func visitInlineCode(_ inlineCode: InlineCode) {
         let savedState = state
-        softWrapPrint("`\(inlineCode.code)`", for: inlineCode)
+        let printed = formattedInlineCode(inlineCode.code)
+        softWrapPrint(printed, for: inlineCode)
 
         // Splitting inline code elements is allowed if it contains spaces.
         // If printing with automatic wrapping still put us over the line,
@@ -813,7 +912,7 @@ public struct MarkupFormatter: MarkupWalker {
         if inlineCode.indexInParent > 0 && (isOverPreferredLineLimit || state.effectiveLineNumber > savedState.effectiveLineNumber) {
             restoreState(to: savedState)
             queueNewline()
-            softWrapPrint("`\(inlineCode.code)`", for: inlineCode)
+            softWrapPrint(printed, for: inlineCode)
         }
     }
 
@@ -898,11 +997,9 @@ public struct MarkupFormatter: MarkupWalker {
 
     public mutating func visitText(_ text: Text) {
         // This is where most of the wrapping occurs.
-        // Text elements have the most flexible content of all, not containing
-        // any special Markdown syntax or punctuation.
-        // We can do this because the model differentiates between real Text
-        // content and string-like data, such as URLs.
-        softWrapPrint(text.string, for: text)
+        // Escape the text first so formatting it doesn't change its meaning,
+        // then wrap the escaped text as usual.
+        softWrapPrint(escapedText(text), for: text)
     }
 
     public mutating func visitStrikethrough(_ strikethrough: Strikethrough) {
