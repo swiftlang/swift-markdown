@@ -590,6 +590,68 @@ class MarkupFormatterOptionsTests: XCTestCase {
         }
     }
 
+    func testOrderedListNumeralsDeferToSourceStartIndex() {
+        let source = """
+        3. A
+        4. B
+        5. C
+        """
+
+        // `nil` defers to the list's own start index instead of forcing 1.
+        do {
+            let document = Document(parsing: source)
+            let printed = document.format(options: .init(orderedListNumerals: .allSame(nil)))
+            XCTAssertEqual("""
+            3. A
+            3. B
+            3. C
+            """, printed)
+        }
+
+        do {
+            let document = Document(parsing: source)
+            let printed = document.format(options: .init(orderedListNumerals: .incrementing(start: nil)))
+            XCTAssertEqual(source, printed)
+        }
+
+        // An explicit start still overrides the source.
+        do {
+            let document = Document(parsing: source)
+            let printed = document.format(options: .init(orderedListNumerals: .allSame(1)))
+            XCTAssertEqual("""
+            1. A
+            1. B
+            1. C
+            """, printed)
+        }
+    }
+
+    func testOrderedListStartIndexRoundTrips() {
+        // Formatting with a deferred start numeral must preserve `startIndex`,
+        // otherwise `format()` silently renumbers the document.
+        for start in [UInt(0), 1, 2, 7, 42] {
+            let source = "\(start). A\n\(start + 1). B"
+            let document = Document(parsing: source)
+            guard let list = document.child(at: 0) as? OrderedList else {
+                XCTFail("expected an OrderedList for start \(start)")
+                continue
+            }
+            XCTAssertEqual(start, list.startIndex)
+
+            for numerals in [MarkupFormatter.Options.OrderedListNumerals.allSame(nil),
+                             .incrementing(start: nil)] {
+                let printed = document.format(options: .init(orderedListNumerals: numerals))
+                let reparsed = Document(parsing: printed)
+                guard let roundTripped = reparsed.child(at: 0) as? OrderedList else {
+                    XCTFail("expected an OrderedList after round-trip for start \(start)")
+                    continue
+                }
+                XCTAssertEqual(list.startIndex, roundTripped.startIndex,
+                               "start index not preserved for \(start) with \(numerals)")
+            }
+        }
+    }
+
     func testDoxygenCommandPrefix() {
         let backslash = #"\param thing The thing."#
         let at = "@param thing The thing."

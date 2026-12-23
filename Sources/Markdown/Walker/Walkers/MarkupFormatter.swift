@@ -200,11 +200,19 @@ public struct MarkupFormatter: MarkupWalker {
         public enum OrderedListNumerals {
             /// Use `start` for all ordered list markers, letting markdown
             /// parsers automatically increment from the `start`.
-            case allSame(UInt)
+            ///
+            /// If `start` is `nil`, each list uses its own
+            /// ``OrderedList/startIndex``, preserving the starting numeral
+            /// that was authored in the source.
+            case allSame(UInt?)
 
             /// Print increasing ordered list marker numerals with each
             /// list item.
-            case incrementing(start: UInt)
+            ///
+            /// If `start` is `nil`, counting begins at each list's own
+            /// ``OrderedList/startIndex``, preserving the starting numeral
+            /// that was authored in the source.
+            case incrementing(start: UInt?)
         }
 
         /**
@@ -545,16 +553,15 @@ public struct MarkupFormatter: MarkupWalker {
 
     /// Get the numeral prefix for a list item if its parent is an ordered list.
     func numeralPrefix(for listItem: ListItem) -> String? {
-        guard listItem.parent is OrderedList else {
+        guard let orderedList = listItem.parent as? OrderedList else {
             return nil
         }
         let numeral: UInt
-        // FIXME: allow `orderedListNumerals` to defer to the user-authored starting index (#76, rdar://99970544)
         switch formattingOptions.orderedListNumerals {
         case let .allSame(n):
-            numeral = n
+            numeral = n ?? orderedList.startIndex
         case let .incrementing(start):
-            numeral = start + UInt(listItem.indexInParent)
+            numeral = (start ?? orderedList.startIndex) + UInt(listItem.indexInParent)
         }
         return "\(numeral). "
     }
