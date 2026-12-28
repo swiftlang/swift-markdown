@@ -242,6 +242,36 @@ final class RawMarkup: ManagedBuffer<RawMarkupHeader, RawMarkup> {
         return .create(data: header.data, parsedRange: header.parsedRange, children: Array(newChildren))
     }
 
+    /// Returns a copy of this element in which all soft breaks are replaced with a single space.
+    ///
+    /// This doesn't use a ``MarkupRewriter`` because that would recurse once per level of nesting,
+    /// potentially overflowing the call stack for deeply nested markup.
+    func replacingSoftBreaksWithSpaces() -> RawMarkup {
+        /// The elements that are currently being copied, from the outermost to the innermost.
+        var workStack: [(element: RawMarkup, newChildren: [RawMarkup])] = [(self, [])]
+
+        while true {
+            let (element, newChildren) = workStack[workStack.count - 1]
+            if newChildren.count < element.childCount {
+                workStack.append((element.child(at: newChildren.count), []))
+                continue
+            }
+
+            workStack.removeLast()
+            let newElement: RawMarkup
+            if element.data == .softBreak {
+                newElement = .text(parsedRange: nil, string: " ")
+            } else {
+                newElement = element.withChildren(newChildren)
+            }
+
+            guard !workStack.isEmpty else {
+                return newElement
+            }
+            workStack[workStack.count - 1].newChildren.append(newElement)
+        }
+    }
+
     // MARK: Block Creation
 
     static func blockQuote(parsedRange: SourceRange?, _ children: [RawMarkup]) -> RawMarkup {

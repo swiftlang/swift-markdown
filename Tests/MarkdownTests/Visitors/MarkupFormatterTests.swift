@@ -1372,6 +1372,25 @@ class MarkupFormatterLineSplittingTests: XCTestCase {
         XCTAssertEqual(expected, printed)
         XCTAssertTrue(document.hasSameStructure(as: Document(parsing: printed)))
     }
+
+    /// Elements that don't fit on the current line should be printed on the next line instead.
+    private func assertMovesToNextLine(_ element: String, file: StaticString = #filePath, line: UInt = #line) {
+        let options = MarkupFormatter.Options(preferredLineLimit: PreferredLineLimit(maxLength: 20, breakWith: .softBreak))
+        let printed = Document(parsing: "Some text \(element)").format(options: options)
+        XCTAssertEqual("Some text \n\(element)", printed, file: file, line: line)
+    }
+
+    func testMoveLinkToNextLine() {
+        assertMovesToNextLine("[link](https://a.b)")
+    }
+
+    func testMoveImageToNextLine() {
+        assertMovesToNextLine("![alt](a.png \"t\")")
+    }
+
+    func testMoveInlineAttributesToNextLine() {
+        assertMovesToNextLine("^[attr](k: 1234)")
+    }
 }
 
 class MarkupFormatterTableTests: XCTestCase {
@@ -1734,5 +1753,56 @@ class MarkupFormatterMixedContentTests: XCTestCase {
         ).format(options: formattingOptions)
 
         XCTAssertEqual(expected, printed)
+    }
+}
+
+/// Calls `body` on a thread with a 512 KB stack, which is the default stack size of secondary threads on Darwin.
+func withSmallStack(_ body: @escaping () -> Void) {
+    let done = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        body()
+        done.signal()
+    }
+    thread.stackSize = 512 * 1024
+    thread.start()
+    done.wait()
+}
+
+/// Tests that formatting deeply nested markup doesn't overflow the call stack.
+class MarkupFormatterDeepNestingTests: XCTestCase {
+    func testBlockQuotes() {
+        for depth in [500, 1_000, 2_000] {
+            let source = String(repeating: "> ", count: depth) + "a"
+            withSmallStack {
+                let lines = Document(parsing: source).format().split(separator: "\n")
+                // Every block quote but the outermost starts on a new line.
+                XCTAssertEqual(lines.count, depth - 1)
+                XCTAssertEqual(lines.last.map(String.init), source)
+            }
+        }
+    }
+
+    func testBlockQuotesWithPreferredLineLimit() {
+        let options = MarkupFormatter.Options(preferredLineLimit: .init(maxLength: 80, breakWith: .softBreak))
+        for depth in [500, 1_000, 2_000] {
+            let prefix = String(repeating: "> ", count: depth)
+            withSmallStack {
+                let lines = Document(parsing: "\(prefix)a\n\(prefix)b").format(options: options).split(separator: "\n")
+                XCTAssertEqual(lines.last.map(String.init), prefix + "b")
+            }
+        }
+    }
+
+    func testInlineElementsInTableCell() {
+        let depth = 2_000
+        withSmallStack {
+            var inline: RecurringInlineMarkup = Text("a")
+            for _ in 0..<depth {
+                inline = Strikethrough(inline)
+            }
+            let table = Table(header: Table.Head(Table.Cell(inline)), body: Table.Body())
+            let marker = String(repeating: "~", count: depth)
+            XCTAssertTrue(table.format().hasPrefix("|\(marker)a\(marker)|\n"))
+        }
     }
 }

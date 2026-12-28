@@ -36,7 +36,7 @@ public struct HTMLFormatterOptions: OptionSet {
 }
 
 /// A ``MarkupWalker`` that prints rendered HTML for a given ``Markup`` tree.
-public struct HTMLFormatter: MarkupWalker {
+public struct HTMLFormatter: IterativeMarkupWalker {
     /// The resulting HTML built up after printing.
     public private(set) var result = ""
 
@@ -45,6 +45,8 @@ public struct HTMLFormatter: MarkupWalker {
     var inTableHead = false
     var tableColumnAlignments: [Table.ColumnAlignment?]? = nil
     var currentTableColumn = 0
+
+    var frames: [MarkupWalkerFrame<HTMLFormatter>] = []
 
     public init(options: HTMLFormatterOptions = []) {
         self.options = options
@@ -63,19 +65,30 @@ public struct HTMLFormatter: MarkupWalker {
         return format(document, options: options)
     }
 
+    // This looks the same as the default implementation in `MarkupWalker`, but it calls the `descendInto`
+    // of `IterativeMarkupWalker`. Without it, the output would be in the wrong order.
+    public mutating func defaultVisit(_ markup: Markup) {
+        descendInto(markup)
+    }
+
     // MARK: Block elements
 
     public mutating func visitBlockQuote(_ blockQuote: BlockQuote) -> () {
-        if self.options.contains(.parseAsides), let aside = Aside(blockQuote, tagRequirement: .requireSingleWordTag) {
+        // Removing the aside's tag creates a new tree, including copies of all ancestors. The ancestors don't
+        // affect the HTML, so detach the block quote to avoid recursing through them.
+        if self.options.contains(.parseAsides),
+           let detachedBlockQuote = blockQuote.detachedFromParent as? BlockQuote,
+           let aside = Aside(detachedBlockQuote, tagRequirement: .requireSingleWordTag)
+        {
             result += "<aside data-kind=\"\(aside.kind.rawValue)\">\n"
-            for child in aside.content {
-                visit(child)
+            descendInto(aside.content.lazy.map { $0 as Markup }) {
+                $0.result += "</aside>\n"
             }
-            result += "</aside>\n"
         } else {
             result += "<blockquote>\n"
-            descendInto(blockQuote)
-            result += "</blockquote>\n"
+            descendInto(blockQuote) {
+                $0.result += "</blockquote>\n"
+            }
         }
     }
 
@@ -91,8 +104,9 @@ public struct HTMLFormatter: MarkupWalker {
 
     public mutating func visitHeading(_ heading: Heading) -> () {
         result += "<h\(heading.level)>"
-        descendInto(heading)
-        result += "</h\(heading.level)>\n"
+        descendInto(heading) {
+            $0.result += "</h\(heading.level)>\n"
+        }
     }
 
     public mutating func visitThematicBreak(_ thematicBreak: ThematicBreak) -> () {
@@ -112,8 +126,9 @@ public struct HTMLFormatter: MarkupWalker {
             }
             result += " /> "
         }
-        descendInto(listItem)
-        result += "</li>\n"
+        descendInto(listItem) {
+            $0.result += "</li>\n"
+        }
     }
 
     public mutating func visitOrderedList(_ orderedList: OrderedList) -> () {
@@ -124,28 +139,32 @@ public struct HTMLFormatter: MarkupWalker {
             start = ""
         }
         result += "<ol\(start)>\n"
-        descendInto(orderedList)
-        result += "</ol>\n"
+        descendInto(orderedList) {
+            $0.result += "</ol>\n"
+        }
     }
 
     public mutating func visitUnorderedList(_ unorderedList: UnorderedList) -> () {
         result += "<ul>\n"
-        descendInto(unorderedList)
-        result += "</ul>\n"
+        descendInto(unorderedList) {
+            $0.result += "</ul>\n"
+        }
     }
 
     public mutating func visitParagraph(_ paragraph: Paragraph) -> () {
         result += "<p>"
-        descendInto(paragraph)
-        result += "</p>\n"
+        descendInto(paragraph) {
+            $0.result += "</p>\n"
+        }
     }
 
     public mutating func visitTable(_ table: Table) -> () {
         result += "<table>\n"
         tableColumnAlignments = table.columnAlignments
-        descendInto(table)
-        tableColumnAlignments = nil
-        result += "</table>\n"
+        descendInto(table) {
+            $0.tableColumnAlignments = nil
+            $0.result += "</table>\n"
+        }
     }
 
     public mutating func visitTableHead(_ tableHead: Table.Head) -> () {
@@ -154,18 +173,20 @@ public struct HTMLFormatter: MarkupWalker {
 
         inTableHead = true
         currentTableColumn = 0
-        descendInto(tableHead)
-        inTableHead = false
+        descendInto(tableHead) {
+            $0.inTableHead = false
 
-        result += "</tr>\n"
-        result += "</thead>\n"
+            $0.result += "</tr>\n"
+            $0.result += "</thead>\n"
+        }
     }
 
     public mutating func visitTableBody(_ tableBody: Table.Body) -> () {
         if !tableBody.isEmpty {
             result += "<tbody>\n"
-            descendInto(tableBody)
-            result += "</tbody>\n"
+            descendInto(tableBody) {
+                $0.result += "</tbody>\n"
+            }
         }
     }
 
@@ -173,9 +194,9 @@ public struct HTMLFormatter: MarkupWalker {
         result += "<tr>\n"
 
         currentTableColumn = 0
-        descendInto(tableRow)
-
-        result += "</tr>\n"
+        descendInto(tableRow) {
+            $0.result += "</tr>\n"
+        }
     }
 
     public mutating func visitTableCell(_ tableCell: Table.Cell) -> () {
@@ -212,17 +233,18 @@ public struct HTMLFormatter: MarkupWalker {
 
         result += ">"
 
-        descendInto(tableCell)
-
-        result += "</\(element)>\n"
+        descendInto(tableCell) {
+            $0.result += "</\(element)>\n"
+        }
     }
 
     // MARK: Inline elements
 
     mutating func printInline(tag: String, _ content: Markup) {
         result += "<\(tag)>"
-        descendInto(content)
-        result += "</\(tag)>"
+        descendInto(content) {
+            $0.result += "</\(tag)>"
+        }
     }
 
     public mutating func visitInlineCode(_ inlineCode: InlineCode) -> () {
@@ -270,9 +292,9 @@ public struct HTMLFormatter: MarkupWalker {
         }
         result += ">"
 
-        descendInto(link)
-
-        result += "</a>"
+        descendInto(link) {
+            $0.result += "</a>"
+        }
     }
 
     public mutating func visitText(_ text: Text) -> () {
@@ -321,8 +343,9 @@ public struct HTMLFormatter: MarkupWalker {
         }
 
         result += ">"
-        descendInto(attributes)
-        result += "</span>"
+        descendInto(attributes) {
+            $0.result += "</span>"
+        }
     }
 }
 
