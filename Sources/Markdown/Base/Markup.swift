@@ -128,8 +128,7 @@ extension Markup {
     /// Return this element without ``SoftBreak`` elements, or `nil` if this
     /// is a ``SoftBreak`` element.
     var withoutSoftBreaks: Self? {
-        var softBreakDeleter = SoftBreakDeleter()
-        return softBreakDeleter.visit(self) as? Self
+        return makeMarkup(_data.replacingSelf(raw.markup.replacingSoftBreaksWithSpaces())) as? Self
     }
 
     /// Returns a copy of this element with the given children instead.
@@ -401,11 +400,3 @@ extension Markup {
         return formatter.result
     }
 }
-
-/// Replaces soft break elements with a single space.
-fileprivate struct SoftBreakDeleter: MarkupRewriter {
-    func visitSoftBreak(_ softBreak: SoftBreak) -> Markup? {
-        return Text(" ")
-    }
-}
-

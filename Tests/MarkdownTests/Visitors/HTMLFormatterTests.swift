@@ -435,4 +435,49 @@ final class HTMLFormatterTests: XCTestCase {
             XCTAssertEqual(HTMLFormatter.format(inputText), expectedOutput)
         }
     }
+
+    /// Elements without a dedicated visit method should still have their children visited in order.
+    func testFormatElementsWithoutHTMLRepresentation() {
+        let document = Document(
+            BlockQuote(
+                DoxygenNote(children: Paragraph(Text("a")), Paragraph(Text("a2"))),
+                Paragraph(Text("b"))))
+
+        let expectedOutput = """
+        <blockquote>
+        <p>a</p>
+        <p>a2</p>
+        <p>b</p>
+        </blockquote>
+
+        """
+
+        XCTAssertEqual(HTMLFormatter.format(document), expectedOutput)
+    }
+
+    /// Verify that formatting deeply nested block quotes doesn't overflow the call stack.
+    func testFormatDeeplyNestedBlockQuotes() {
+        for depth in [500, 1_000, 2_000, 5_000] {
+            withSmallStack {
+                let document = Document(parsing: String(repeating: "> ", count: depth) + "a")
+                let expectedOutput = String(repeating: "<blockquote>\n", count: depth)
+                    + "<p>a</p>\n"
+                    + String(repeating: "</blockquote>\n", count: depth)
+                XCTAssertEqual(HTMLFormatter.format(document), expectedOutput)
+            }
+        }
+    }
+
+    /// Verify that formatting an aside in deeply nested block quotes doesn't overflow the call stack.
+    func testFormatDeeplyNestedAside() {
+        for depth in [500, 1_000, 2_000, 5_000] {
+            withSmallStack {
+                let document = Document(parsing: String(repeating: "> ", count: depth) + "Note: a")
+                let expectedOutput = String(repeating: "<blockquote>\n", count: depth - 1)
+                    + "<aside data-kind=\"Note\">\n<p>a</p>\n</aside>\n"
+                    + String(repeating: "</blockquote>\n", count: depth - 1)
+                XCTAssertEqual(HTMLFormatter.format(document, options: .parseAsides), expectedOutput)
+            }
+        }
+    }
 }

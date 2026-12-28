@@ -81,16 +81,6 @@ fileprivate extension Table.Cell {
     /// table together after formatting and measuring the dimensions of all
     /// of the cells.
     func formatIndependently(options: MarkupFormatter.Options) -> String {
-        /// Replaces all soft and hard breaks with a single space.
-        struct BreakDeleter: MarkupRewriter {
-            mutating func visitSoftBreak(_ softBreak: SoftBreak) -> Markup? {
-                return Text(" ")
-            }
-
-            mutating func visitLineBreak(_ softBreak: SoftBreak) -> Markup? {
-                return Text(" ")
-            }
-        }
         // By "independently", we mean that the cell should be printed without
         // being affected by ancestral elements.
         // For example, a table might be inside a blockquote.
@@ -99,12 +89,11 @@ fileprivate extension Table.Cell {
         // before printing.
 
         // The syntax for table cells doesn't support newlines, unfortunately.
-        // Just in case some were inserted programmatically, remove them.
-        var breakDeleter = BreakDeleter()
-        let detachedSelfWithoutBreaks = breakDeleter.visit(self.detachedFromParent)!
+        // Just in case some soft breaks were inserted programmatically, remove them.
+        let detachedSelfWithoutSoftBreaks = self.detachedFromParent.withoutSoftBreaks!
 
         var cellFormatter = MarkupFormatter(formattingOptions: options)
-        for inline in detachedSelfWithoutBreaks.children {
+        for inline in detachedSelfWithoutSoftBreaks.children {
             cellFormatter.visit(inline)
         }
         return cellFormatter.result
@@ -112,7 +101,7 @@ fileprivate extension Table.Cell {
 }
 
 /// Prints a `Markup` tree with formatting options.
-public struct MarkupFormatter: MarkupWalker {
+public struct MarkupFormatter: IterativeMarkupWalker {
     /**
      Formatting options for Markdown, based on [CommonMark](https://commonmark.org).
      */
@@ -392,6 +381,8 @@ public struct MarkupFormatter: MarkupWalker {
     /// The state of the formatter.
     var state = State()
 
+    var frames: [MarkupWalkerFrame<MarkupFormatter>] = []
+
     // MARK: Formatter Utilities
 
     /// True if the current line length is over the preferred line limit.
@@ -649,6 +640,28 @@ public struct MarkupFormatter: MarkupWalker {
         state = previousState
     }
 
+    /// Print an inline element with children, starting over on the next line if it
+    /// doesn't fit on the current one.
+    ///
+    /// - Parameters:
+    ///   - element: The element to print.
+    ///   - opening: The text to print before the element's children.
+    ///   - printClosing: Prints what follows the element's children.
+    private mutating func printRetryingOnNextLine(_ element: InlineMarkup, opening: String, printClosing: @escaping (inout MarkupFormatter) -> Void) {
+        let savedState = state
+        print(opening, for: element)
+        descendInto(element) {
+            printClosing(&$0)
+
+            if element.indexInParent > 0 && ($0.isOverPreferredLineLimit || $0.state.effectiveLineNumber > savedState.effectiveLineNumber) {
+                $0.restoreState(to: savedState)
+                $0.queueNewline()
+                $0.print(opening, for: element)
+                $0.descendInto(element, completion: printClosing)
+            }
+        }
+    }
+
     // MARK: Formatter Walker Methods
 
     public func defaultVisit(_ markup: Markup) {
@@ -772,19 +785,20 @@ public struct MarkupFormatter: MarkupWalker {
         if case .setext = formattingOptions.preferredHeadingStyle,
             heading.level < 3 /* See fatalError below. */ {
             // Print a Setext-style heading.
-            descendInto(heading)
-            queueNewline()
+            descendInto(heading) {
+                $0.queueNewline()
 
-            let headingMarker: String
-            switch heading.level {
-            case 1:
-                headingMarker = "="
-            case 2:
-                headingMarker = "-"
-            default:
-                fatalError("Unexpected heading level \(heading.level) while formatting for setext-style heading")
+                let headingMarker: String
+                switch heading.level {
+                case 1:
+                    headingMarker = "="
+                case 2:
+                    headingMarker = "-"
+                default:
+                    fatalError("Unexpected heading level \(heading.level) while formatting for setext-style heading")
+                }
+                $0.print(String(repeating: headingMarker, count: $0.state.lastLineLength), for: heading)
             }
-            print(String(repeating: headingMarker, count: state.lastLineLength), for: heading)
         } else {
             // Print an ATX-style heading.
             print(String(repeating: "#", count: heading.level), for: heading)
@@ -819,32 +833,22 @@ public struct MarkupFormatter: MarkupWalker {
 
     public mutating func visitEmphasis(_ emphasis: Emphasis) {
         print(formattingOptions.emphasisMarker.rawValue, for: emphasis)
-        descendInto(emphasis)
-        print(formattingOptions.emphasisMarker.rawValue, for: emphasis)
+        descendInto(emphasis) {
+            $0.print($0.formattingOptions.emphasisMarker.rawValue, for: emphasis)
+        }
     }
 
     public mutating func visitImage(_ image: Image) {
-        let savedState = state
-        func printImage() {
-            print("![", for: image)
-            descendInto(image)
-            print("](", for: image)
-            print(image.source ?? "", for: image)
-            if let title = image.title {
-                print(" \"\(title)\"", for: image)
-            }
-            print(")", for: image)
-        }
-
-        printImage()
-
         // Image elements' source URLs can't be split. If wrapping the alt text
         // of an image still put us over the line, prefer to print it on the
         // next line to give as much opportunity to keep the alt text contents on one line.
-        if image.indexInParent > 0 && (isOverPreferredLineLimit || state.effectiveLineNumber > savedState.effectiveLineNumber) {
-            restoreState(to: savedState)
-            queueNewline()
-            printImage()
+        printRetryingOnNextLine(image, opening: "![") {
+            $0.print("](", for: image)
+            $0.print(image.source ?? "", for: image)
+            if let title = image.title {
+                $0.print(" \"\(title)\"", for: image)
+            }
+            $0.print(")", for: image)
         }
     }
 
@@ -858,30 +862,20 @@ public struct MarkupFormatter: MarkupWalker {
     }
 
     public mutating func visitLink(_ link: Link) {
-        let savedState = state
         if formattingOptions.condenseAutolinks,
            link.isAutolink,
            let destination = link.destination {
             print("<\(destination)>", for: link)
         } else {
-            func printRegularLink() {
-                // Print as a regular link
-                print("[", for: link)
-                descendInto(link)
-                print("](", for: link)
-                print(link.destination ?? "", for: link)
-                print(")", for: link)
-            }
-
-            printRegularLink()
-
+            // Print as a regular link
+            //
             // Link elements' destination URLs can't be split. If wrapping the link text
             // of a link still put us over the line, prefer to print it on the
             // next line to give as much opportunity to keep the link text contents on one line.
-            if link.indexInParent > 0 && (isOverPreferredLineLimit || state.effectiveLineNumber > savedState.effectiveLineNumber) {
-                restoreState(to: savedState)
-                queueNewline()
-                printRegularLink()
+            printRetryingOnNextLine(link, opening: "[") {
+                $0.print("](", for: link)
+                $0.print(link.destination ?? "", for: link)
+                $0.print(")", for: link)
             }
         }
     }
@@ -892,8 +886,9 @@ public struct MarkupFormatter: MarkupWalker {
 
     public mutating func visitStrong(_ strong: Strong) {
         print(String(repeating: formattingOptions.emphasisMarker.rawValue, count: 2), for: strong)
-        descendInto(strong)
-        print(String(repeating: formattingOptions.emphasisMarker.rawValue, count: 2), for: strong)
+        descendInto(strong) {
+            $0.print(String(repeating: $0.formattingOptions.emphasisMarker.rawValue, count: 2), for: strong)
+        }
     }
 
     public mutating func visitText(_ text: Text) {
@@ -907,8 +902,9 @@ public struct MarkupFormatter: MarkupWalker {
 
     public mutating func visitStrikethrough(_ strikethrough: Strikethrough) {
         print("~", for: strikethrough)
-        descendInto(strikethrough)
-        print("~", for: strikethrough)
+        descendInto(strikethrough) {
+            $0.print("~", for: strikethrough)
+        }
     }
 
     /// Format a table as an indivisible unit.
@@ -1158,11 +1154,11 @@ public struct MarkupFormatter: MarkupWalker {
             queueNewline()
         }
 
-        descendInto(blockDirective)
-
-        if blockDirective.childCount > 0 {
-            queueNewline()
-            print("}", for: blockDirective)
+        descendInto(blockDirective) {
+            if blockDirective.childCount > 0 {
+                $0.queueNewline()
+                $0.print("}", for: blockDirective)
+            }
         }
     }
 
@@ -1173,26 +1169,15 @@ public struct MarkupFormatter: MarkupWalker {
     }
 
     public mutating func visitInlineAttributes(_ attributes: InlineAttributes) {
-        let savedState = state
-        func printInlineAttributes() {
-            print("^[", for: attributes)
-            descendInto(attributes)
-            print("](", for: attributes)
-            print(attributes.attributes, for: attributes)
-            print(")", for: attributes)
-        }
-
-        printInlineAttributes()
-
         // Inline attributes *can* have their key-value pairs split across multiple
         // lines as they are formatted as JSON5, however formatting the output as such
         // gets into the realm of JSON formatting which might be out of scope of
         // this formatter. Therefore if exceeded, prefer to print it on the next
         // line to give as much opportunity to keep the attributes on one line.
-        if attributes.indexInParent > 0 && (isOverPreferredLineLimit || state.effectiveLineNumber > savedState.effectiveLineNumber) {
-            restoreState(to: savedState)
-            queueNewline()
-            printInlineAttributes()
+        printRetryingOnNextLine(attributes, opening: "^[") {
+            $0.print("](", for: attributes)
+            $0.print(attributes.attributes, for: attributes)
+            $0.print(")", for: attributes)
         }
     }
 
