@@ -735,13 +735,14 @@ private enum ParseContainer: CustomStringConvertible {
                             // If the argument has a known source range, offset the column (number of UTF8 bytes) to find the start of the line.
                             lineStartIndex = base.utf8.index($0.text.startIndex, offsetBy: 1 - argumentRange.lowerBound.column)
                         } else if let newLineIndex = base[..<$0.text.startIndex].lastIndex(where: \.isNewline) {
-                            // Iterate backwards from the argument start index to find the the start of the line.
-                            lineStartIndex = base.utf8.index(after: newLineIndex)
+                            // Iterate backwards from the argument start index to find the start of the line.
+                            lineStartIndex = base.index(after: newLineIndex)
                         } else {
                             lineStartIndex = base.startIndex
                         }
-                        let parseIndex = base.utf8.index($0.text.startIndex, offsetBy: -base.utf8.distance(from: base.startIndex, to: lineStartIndex))
                         let untrimmedLine = String(base[lineStartIndex ..< $0.text.endIndex])
+                        let parseOffset = base.utf8.distance(from: lineStartIndex, to: $0.text.startIndex)
+                        let parseIndex = untrimmedLine.utf8.index(untrimmedLine.startIndex, offsetBy: parseOffset)
                         return DirectiveArgumentText.LineSegment(untrimmedText: untrimmedLine, parseIndex: parseIndex, range: $0.range)
                     }),
                     parsedRange: pendingBlockDirective.atLocation ..< pendingBlockDirective.endLocation,
