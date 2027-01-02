@@ -44,6 +44,10 @@ class LinkTests: XCTestCase {
             """
         XCTAssertEqual(expectedDump, link.debugDescription())
         XCTAssertTrue(link.isAutolink)
+
+        var titledLink = link
+        titledLink.title = "Example"
+        XCTAssertFalse(titledLink.isAutolink)
         
         link.destination = "test.example.com"
         XCTAssertFalse(link.isAutolink)

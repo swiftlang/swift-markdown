@@ -88,6 +88,7 @@ public extension Link {
 
     var isAutolink: Bool {
         guard let destination = destination,
+              title == nil,
               childCount == 1,
               let text = child(at: 0) as? Text,
               destination == text.string else {

@@ -823,16 +823,30 @@ public struct MarkupFormatter: MarkupWalker {
         print(formattingOptions.emphasisMarker.rawValue, for: emphasis)
     }
 
+    private static func escapedTitle(_ title: String) -> String {
+        title
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+    }
+
+    private mutating func printDestinationAndTitle(_ destination: String?, title: String?, for element: Markup) {
+        if let destination, !destination.isEmpty {
+            print(destination, for: element)
+        } else if title != nil {
+            print("<>", for: element)
+        }
+        if let title {
+            print(" \"\(Self.escapedTitle(title))\"", for: element)
+        }
+    }
+
     public mutating func visitImage(_ image: Image) {
         let savedState = state
         func printImage() {
             print("![", for: image)
             descendInto(image)
             print("](", for: image)
-            print(image.source ?? "", for: image)
-            if let title = image.title {
-                print(" \"\(title)\"", for: image)
-            }
+            printDestinationAndTitle(image.source, title: image.title, for: image)
             print(")", for: image)
         }
 
@@ -869,7 +883,7 @@ public struct MarkupFormatter: MarkupWalker {
                 print("[", for: link)
                 descendInto(link)
                 print("](", for: link)
-                print(link.destination ?? "", for: link)
+                printDestinationAndTitle(link.destination, title: link.title, for: link)
                 print(")", for: link)
             }
 

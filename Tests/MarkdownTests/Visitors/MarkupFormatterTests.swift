@@ -229,9 +229,78 @@ class MarkupFormatterSingleElementTests: XCTestCase {
     func testPrintLink() {
         let linkText = "Link text"
         let destination = "https://swift.org"
-        let expected = "[\(linkText)](\(destination))"
-        let printed = Link(destination: destination, Text(linkText)).format()
-        XCTAssertEqual(expected, printed)
+        let title = "Swift"
+        do { // Missing title
+            let expected = "[\(linkText)](\(destination))"
+            let printed = Link(destination: destination, Text(linkText)).format()
+            XCTAssertEqual(expected, printed)
+        }
+
+        do { // Everything present
+            let expected = "[\(linkText)](\(destination) \"\(title)\")"
+            let printed = Link(destination: destination, title: title, [Text(linkText)]).format()
+            XCTAssertEqual(expected, printed)
+        }
+
+        do { // Missing destination with title
+            let expected = "[\(linkText)](<> \"\(title)\")"
+            let printed = Link(destination: nil, title: title, [Text(linkText)]).format()
+            XCTAssertEqual(expected, printed)
+            let reparsed = Document(parsing: printed)
+            let link = reparsed.child(through: [(0, Paragraph.self), (0, Link.self)]) as? Link
+            XCTAssertNil(link?.destination)
+            XCTAssertEqual(link?.title, title)
+        }
+
+        do { // Missing destination and title
+            let expected = "[\(linkText)]()"
+            let printed = Link(destination: nil, [Text(linkText)]).format()
+            XCTAssertEqual(expected, printed)
+        }
+    }
+
+    func testPrintLinkTitleRoundTrip() {
+        let cases: [(input: String, expectedOutput: String, expectedTitle: String)] = [
+            (
+                #"[text](https://example.com "title")"#,
+                #"[text](https://example.com "title")"#,
+                "title"
+            ),
+            (
+                #"[text](https://example.com 'single quoted')"#,
+                #"[text](https://example.com "single quoted")"#,
+                "single quoted"
+            ),
+            (
+                #"[text](https://example.com (parenthesized))"#,
+                #"[text](https://example.com "parenthesized")"#,
+                "parenthesized"
+            ),
+            (
+                #"[text](https://example.com 'say "hello" \ world')"#,
+                #"[text](https://example.com "say \"hello\" \\ world")"#,
+                #"say "hello" \ world"#
+            ),
+            (
+                """
+                [text][ref]
+
+                [ref]: https://example.com "reference title"
+                """,
+                #"[text](https://example.com "reference title")"#,
+                "reference title"
+            ),
+        ]
+
+        for testCase in cases {
+            let formatted = Document(parsing: testCase.input).format()
+            XCTAssertEqual(formatted, testCase.expectedOutput)
+
+            let reparsed = Document(parsing: formatted)
+            let link = reparsed.child(through: [(0, Paragraph.self), (0, Link.self)]) as? Link
+            XCTAssertEqual(link?.destination, "https://example.com")
+            XCTAssertEqual(link?.title, testCase.expectedTitle)
+        }
     }
 
     func testPrintLinkCondenseAutolink() {
@@ -240,6 +309,11 @@ class MarkupFormatterSingleElementTests: XCTestCase {
         let expected = "<\(destination)>"
         let printed = Link(destination: destination, Text(linkText)).format()
         XCTAssertEqual(expected, printed)
+
+        // Autolink-shaped links with a title must not be condensed, since autolinks cannot hold a title.
+        let titledExpected = "[\(linkText)](\(destination) \"Swift\")"
+        let titledPrinted = Link(destination: destination, title: "Swift", [Text(linkText)]).format()
+        XCTAssertEqual(titledExpected, titledPrinted)
     }
 
     func testPrintImage() {
@@ -250,6 +324,27 @@ class MarkupFormatterSingleElementTests: XCTestCase {
             let expected = "![\(altText)](\(source) \"\(title)\")"
             let printed = Image(source: source, title: title, Text(altText)).format()
             XCTAssertEqual(expected, printed)
+        }
+
+        do { // Title with quotes and backslashes
+            let specialTitle = #"say "hi" \ bye"#
+            let expected = #"![Alt text](test.png "say \"hi\" \\ bye")"#
+            let printed = Image(source: source, title: specialTitle, Text(altText)).format()
+            XCTAssertEqual(expected, printed)
+            let reparsed = Document(parsing: printed)
+            let image = reparsed.child(through: [(0, Paragraph.self), (0, Image.self)]) as? Image
+            XCTAssertEqual(image?.source, source)
+            XCTAssertEqual(image?.title, specialTitle)
+        }
+
+        do { // Missing source with title
+            let expected = "![\(altText)](<> \"\(title)\")"
+            let printed = Image(source: nil, title: title, Text(altText)).format()
+            XCTAssertEqual(expected, printed)
+            let reparsed = Document(parsing: printed)
+            let image = reparsed.child(through: [(0, Paragraph.self), (0, Image.self)]) as? Image
+            XCTAssertNil(image?.source)
+            XCTAssertEqual(image?.title, title)
         }
 
         do { // Missing title
