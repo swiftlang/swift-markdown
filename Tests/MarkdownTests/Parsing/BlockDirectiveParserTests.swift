@@ -10,6 +10,9 @@
 
 @testable import Markdown
 import XCTest
+#if canImport(ObjectiveC)
+import Foundation
+#endif
 
 fileprivate extension RandomAccessCollection where Element == DirectiveArgument {
     /// Look for an argument named `name` or log an XCTest failure.
@@ -1237,5 +1240,71 @@ class BlockDirectiveArgumentParserTests: XCTestCase {
            |    @3:1-3:23: "  alt: \"Example image\""
         """#
         XCTAssertEqual(expected, document.debugDescription(options: .printSourceLocations))
+    }
+
+    func testDirectiveArgumentParseIndexMatchesUntrimmedText() throws {
+        // Multi-byte UTF-8 prefix before the directive: the byte offset of the argument within
+        // its own line (3 bytes for "@A(") lands mid-scalar inside the 4-byte emoji in `base`.
+        let nativeSource = "🚀\n@A(x: 1)"
+        let nativeDocument = Document(parsing: nativeSource, options: .parseBlockDirectives)
+        let nativeDirective = try XCTUnwrap(nativeDocument.child(at: 1) as? BlockDirective)
+        let nativeSegment = try XCTUnwrap(nativeDirective.argumentText.segments.first)
+        XCTAssertEqual(nativeSegment.untrimmedText, "@A(x: 1")
+        XCTAssertEqual(nativeSegment.trimmedText, "x: 1")
+        XCTAssertEqual(
+            nativeSegment.parseIndex,
+            nativeSegment.untrimmedText.utf8.index(nativeSegment.untrimmedText.startIndex, offsetBy: 3)
+        )
+        var nativeErrors = [DirectiveArgumentText.ParseError]()
+        let nativeArgs = nativeDirective.argumentText.parseNameValueArguments(parseErrors: &nativeErrors)
+        XCTAssertTrue(nativeErrors.isEmpty)
+        XCTAssertEqual(nativeArgs.count, 1)
+        XCTAssertEqual(nativeArgs.first?.name, "x")
+        XCTAssertEqual(nativeArgs.first?.value, "1")
+
+        #if canImport(ObjectiveC)
+        // A bridged UTF-16 NSString produces UTF-16-encoded indices on `base`, whereas
+        // `untrimmedText` is a newly allocated native UTF-8 String.
+        let bridgedCases: [(source: String, expectedUntrimmed: String, expectedTrimmed: String, expectedName: String, expectedValue: String, expectedNameRange: Range<Int>, expectedValueRange: Range<Int>)] = [
+            (
+                source: "café\n@Directive(first: \"hello\", second: \"world\")",
+                expectedUntrimmed: "@Directive(first: \"hello\", second: \"world\"",
+                expectedTrimmed: "first: \"hello\", second: \"world\"",
+                expectedName: "first",
+                expectedValue: "hello",
+                expectedNameRange: 12 ..< 17,
+                expectedValueRange: 20 ..< 25
+            ),
+            (
+                source: "🚀\n@Directivé(key: \"val\")",
+                expectedUntrimmed: "@Directivé(key: \"val\"",
+                expectedTrimmed: "key: \"val\"",
+                expectedName: "key",
+                expectedValue: "val",
+                expectedNameRange: 13 ..< 16,
+                expectedValueRange: 19 ..< 22
+            ),
+        ]
+
+        for testCase in bridgedCases {
+            let utf16 = Array(testCase.source.utf16)
+            let bridgedSource = NSString(characters: utf16, length: utf16.count) as String
+            let bridgedDocument = Document(parsing: bridgedSource, options: .parseBlockDirectives)
+            let bridgedDirective = try XCTUnwrap(bridgedDocument.child(at: 1) as? BlockDirective)
+            let bridgedSegment = try XCTUnwrap(bridgedDirective.argumentText.segments.first)
+            XCTAssertEqual(bridgedSegment.untrimmedText, testCase.expectedUntrimmed)
+            XCTAssertEqual(String(bridgedSegment.trimmedText), testCase.expectedTrimmed)
+            var bridgedErrors = [DirectiveArgumentText.ParseError]()
+            let bridgedArgs = bridgedDirective.argumentText.parseNameValueArguments(parseErrors: &bridgedErrors)
+            XCTAssertTrue(bridgedErrors.isEmpty)
+            let firstArg = try XCTUnwrap(bridgedArgs.first)
+            XCTAssertEqual(firstArg.name, testCase.expectedName)
+            XCTAssertEqual(firstArg.value, testCase.expectedValue)
+            XCTAssertEqual(firstArg.nameRange?.lowerBound.column, testCase.expectedNameRange.lowerBound)
+            XCTAssertEqual(firstArg.nameRange?.upperBound.column, testCase.expectedNameRange.upperBound)
+            XCTAssertEqual(firstArg.valueRange?.lowerBound.column, testCase.expectedValueRange.lowerBound)
+            XCTAssertEqual(firstArg.valueRange?.upperBound.column, testCase.expectedValueRange.upperBound)
+        }
+        #endif
     }
 }
